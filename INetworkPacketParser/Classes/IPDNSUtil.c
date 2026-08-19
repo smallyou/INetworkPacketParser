@@ -8,64 +8,60 @@
 #include "IPDNSUtil.h"
 
 uint8_t compress_label(const char *domain_label_origin, uint8_t length, uint8_t **compresslabel) {
-    
-    // deep copy
-    char *domain_label = (char *)malloc(length + 1);
-    memset(domain_label, 0, length + 1);
-    strcpy(domain_label, domain_label_origin);
-    
-    uint8_t *label = (uint8_t *)domain_label;
-    uint8_t *tmp = (uint8_t *)malloc(length + 1 + 1);
-    uint8_t *p = tmp;
-    memset(tmp, 0, length + 1 + 1);
-    memcpy(tmp, &length, 1);
-    p++;
-    memcpy(p, label, length);
-    *compresslabel = tmp;
-    return length + 1;
+    if (domain_label_origin == NULL || compresslabel == NULL || length == 0 || length > 63) {
+        return 0;
+    }
+
+    uint8_t *label = (uint8_t *)malloc((size_t)length + 1);
+    if (label == NULL) {
+        *compresslabel = NULL;
+        return 0;
+    }
+    label[0] = length;
+    memcpy(label + 1, domain_label_origin, length);
+    *compresslabel = label;
+    return (uint8_t)(length + 1);
 }
 
 uint8_t compress_domain(const char *domain_name_origin, uint8_t length, uint8_t **compresslabel) {
-    
-    // deep copy
-    char *domain_name = (char *)malloc(length + 1);
-    memset(domain_name, 0, length + 1);
-    strcpy(domain_name, domain_name_origin);
-    
-    uint8_t *domain_labels = NULL;
-    uint8_t domain_labels_length = 0;
-    
-    char *str = (char *)&(*domain_name);
-    char *p;
-    
-    p = strtok(str, ".");
-    while (p) {
-        uint8_t *label = NULL;
-        uint8_t length = compress_label(p, strlen(p), &label);
-        
-        if (domain_labels == NULL) {
-            domain_labels = label;
-            domain_labels_length = length;
-            p = strtok(NULL, ".");
-            continue;
-        }
-        uint8_t *tmp = (uint8_t *)malloc(domain_labels_length + length + 1);
-        uint8_t *ptr = tmp;
-        memset(tmp, 0, domain_labels_length + length + 1);
-        memcpy(tmp, domain_labels, domain_labels_length);
-        ptr+=domain_labels_length;
-        memcpy(ptr, label, length);
-        domain_labels = tmp;
-        domain_labels_length += length;
-
-        
-        p = strtok(NULL, ".");
+    if (domain_name_origin == NULL || compresslabel == NULL || length == 0) {
+        return 0;
     }
-    
-    // append .
-    domain_labels_length += 1;
-    *compresslabel = domain_labels;
-    
-    return domain_labels_length;
-    
+
+    uint8_t *result = (uint8_t *)calloc((size_t)length + 2, 1);
+    if (result == NULL) {
+        *compresslabel = NULL;
+        return 0;
+    }
+
+    size_t inputOffset = 0;
+    size_t outputOffset = 0;
+    while (inputOffset < length) {
+        size_t labelStart = inputOffset;
+        while (inputOffset < length && domain_name_origin[inputOffset] != '.') {
+            inputOffset++;
+        }
+        size_t labelLength = inputOffset - labelStart;
+        if (labelLength == 0 || labelLength > 63) {
+            free(result);
+            *compresslabel = NULL;
+            return 0;
+        }
+        result[outputOffset++] = (uint8_t)labelLength;
+        memcpy(result + outputOffset, domain_name_origin + labelStart, labelLength);
+        outputOffset += labelLength;
+
+        if (inputOffset < length && domain_name_origin[inputOffset] == '.') {
+            inputOffset++;
+        }
+    }
+
+    result[outputOffset++] = 0;
+    if (outputOffset > UINT8_MAX) {
+        free(result);
+        *compresslabel = NULL;
+        return 0;
+    }
+    *compresslabel = result;
+    return (uint8_t)outputOffset;
 }

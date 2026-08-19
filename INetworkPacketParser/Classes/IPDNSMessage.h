@@ -31,6 +31,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (instancetype)initWithRawData:(NSData *)rawData;
 
+/** Creates a DNS request message. */
+- (instancetype)initWithHeader:(IPDNSHeader *)header query:(IPDNSQuery *)query;
+
+/** Creates a DNS response message. */
+- (instancetype)initWithHeader:(IPDNSHeader *)header
+                          query:(IPDNSQuery *)query
+                        answers:(NSArray<IPDNSAnswer *> *)answers;
+
 /**
  Update DNS message, you can construct the dns message
 
@@ -46,7 +54,7 @@ NS_ASSUME_NONNULL_BEGIN
 
  @return rawData
  */
-//- (NSData *)toRawData;
+- (NSData *)toRawData;
 
 
 #pragma mark - Test

@@ -41,19 +41,39 @@
     return self;
 }
 
+- (instancetype)initWithHeader:(IPUDPHeader *)header payload:(NSData *)payload {
+    if (self = [super init]) {
+        self.header = header;
+        self.payload = payload ?: [NSData data];
+    }
+    return self;
+}
+
+- (void)updateHeader:(IPUDPHeader *)header {
+    self.header = header;
+}
+
+- (void)updatePayload:(NSData *)payload {
+    self.payload = payload ?: [NSData data];
+}
+
 - (BOOL)parse:(NSError **)error {
     
     NSData *data = self.rawData;
     const Byte *bytes = (Byte *)data.bytes;
-    if (data == nil || bytes == '\0') {
+    if (data == nil || bytes == NULL) {
         NSError *err = [NSError errorWithDomain:IPErrorDomainName code:IPErrorCodeFormatError userInfo:@{NSLocalizedDescriptionKey:@"UDP rawdata is not exist"}];
-        *error = err;
+        if (error != NULL) {
+            *error = err;
+        }
         return NO;
     }
     
     if (data.length < kUDPHeaderSize) {
         NSError *err = [NSError errorWithDomain:IPErrorDomainName code:IPErrorCodeFormatError userInfo:@{NSLocalizedDescriptionKey:@"UDP rawdata length is less than 8 bytes"}];
-        *error = err;
+        if (error != NULL) {
+            *error = err;
+        }
         return NO;
     }
     
@@ -69,12 +89,16 @@
     udpHeader.destPort   = destPort;
     udpHeader.length     = ntohs(header.uh_ulen);
     udpHeader.checksum   = ntohs(header.uh_sum);
+    if (udpHeader.length < kUDPHeaderSize || udpHeader.length > data.length) {
+        NSError *err = [NSError errorWithDomain:IPErrorDomainName code:IPErrorCodeFormatError userInfo:@{NSLocalizedDescriptionKey:@"UDP length field is invalid"}];
+        if (error != NULL) {
+            *error = err;
+        }
+        return NO;
+    }
     
     // parse payload
-    UInt8 offset = kUDPHeaderSize;
-    bytes+=offset;
-    NSInteger length = udpHeader.length - offset;
-    NSData *payload = [NSData dataWithBytes:bytes length:length];
+    NSData *payload = [data subdataWithRange:NSMakeRange(kUDPHeaderSize, udpHeader.length - kUDPHeaderSize)];
     
     // assign
     self.header  = udpHeader;
@@ -83,9 +107,31 @@
     return YES;
 }
 
-// todo
 - (NSData *)toRawData {
-    return nil;
+    if (self.header == nil) {
+        return [NSData data];
+    }
+
+    NSData *payload = self.payload ?: [NSData data];
+    NSUInteger totalLength = kUDPHeaderSize + payload.length;
+    if (totalLength > UINT16_MAX) {
+        return [NSData data];
+    }
+    self.header.length = totalLength;
+
+    uint8_t bytes[kUDPHeaderSize] = {0};
+    uint16_t value = htons((uint16_t)self.header.sourcePort);
+    memcpy(bytes, &value, sizeof(value));
+    value = htons((uint16_t)self.header.destPort);
+    memcpy(bytes + 2, &value, sizeof(value));
+    value = htons((uint16_t)totalLength);
+    memcpy(bytes + 4, &value, sizeof(value));
+    value = htons((uint16_t)self.header.checksum);
+    memcpy(bytes + 6, &value, sizeof(value));
+
+    NSMutableData *data = [NSMutableData dataWithBytes:bytes length:sizeof(bytes)];
+    [data appendData:payload];
+    return [NSData dataWithData:data];
 }
 
 @end

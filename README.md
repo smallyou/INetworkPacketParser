@@ -25,24 +25,24 @@
 > 支持将OC对象属性修改，并转换成可网络直接传输的二进制数据
 
 * 网络层协议构造: 支持`IP Packet`报文构造及篡改
-* 传输层协议构造: 支持`TCP/UDP`的数据段构造及篡改
-* 应用层协议构造: 暂不支持
+* 传输层协议构造: 支持`TCP/UDP`的数据段、TCP Options 及任意应用层 Payload 构造
+* 应用层协议构造: 支持`DNS`请求和响应报文，支持 A/AAAA/CNAME/NS/PTR/TXT/MX 及原始 RDATA
 
 #### 更新计划
 - [x] IP数据包解析及构造
 - [x] TCP/UDP数据段解析
 - [x] DNS报文解析
-- [ ] TCP/UDP数据段构造
-- [ ] DNS 请求报文构造
-- [ ] DNS 响应报文构造
-- [ ] 其他应用层报文支持
+- [x] TCP/UDP数据段构造
+- [x] DNS 请求报文构造
+- [x] DNS 响应报文构造
+- [x] 其他应用层报文支持（通过通用 `NSData` Payload 承载 HTTP、TLS 和自定义协议）
 
 
 ## 依赖
 
 #### 系统版本
 
-* iOS ~> 9.0
+* iOS 12.0+
 * MacOS ~> 10.0
 
 #### 库依赖
@@ -83,6 +83,49 @@ pod 'INetworkPacketParser'
     }
 	
 }
+```
+
+### 构造 TCP/UDP 数据段
+
+```objective-c
+IPUDPHeader *udpHeader = [[IPUDPHeader alloc] init];
+udpHeader.sourcePort = 5353;
+udpHeader.destPort = 53;
+
+NSData *applicationPayload = [@"custom payload" dataUsingEncoding:NSUTF8StringEncoding];
+IPUDPSegment *udp = [[IPUDPSegment alloc] initWithHeader:udpHeader
+                                                 payload:applicationPayload];
+NSData *udpRawData = [udp toRawData];
+```
+
+`payload` 接受任意 `NSData`，因此可以承载 HTTP、TLS 或自定义应用层协议。TCP/UDP 校验和依赖 IP 伪首部，数据段对象会保留调用方在 Header 中提供的校验和值。
+
+### 构造 DNS 请求和响应
+
+```objective-c
+IPDNSHeader *dnsHeader = [[IPDNSHeader alloc] init];
+dnsHeader.xid = 0x1234;
+dnsHeader.recursionDesired = YES;
+
+IPDNSQuery *query = [[IPDNSQuery alloc] init];
+query.domainName = @"www.example.com";
+query.dnsType = IPDNSTypeA;
+query.dnsClass = IPDNSClassInternet;
+
+IPDNSMessage *request = [[IPDNSMessage alloc] initWithHeader:dnsHeader query:query];
+NSData *requestRawData = [request toRawData];
+
+IPDNSAnswer *answer = [[IPDNSAnswer alloc] init];
+answer.domainName = @"www.example.com";
+answer.dnsType = IPDNSTypeA;
+answer.dnsClass = IPDNSClassInternet;
+answer.ttl = 300;
+answer.data = @"93.184.216.34";
+
+IPDNSMessage *response = [[IPDNSMessage alloc] initWithHeader:dnsHeader
+                                                       query:query
+                                                     answers:@[answer]];
+NSData *responseRawData = [response toRawData];
 ```
 ## Author
 

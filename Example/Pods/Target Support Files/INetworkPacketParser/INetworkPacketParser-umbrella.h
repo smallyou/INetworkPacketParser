@@ -13,6 +13,7 @@
 #import "IPConstant.h"
 #import "IPDNSMessage.h"
 #import "IPDNSProtocol.h"
+#import "IPDNSUtil.h"
 #import "IPPacket.h"
 #import "IPTCPSegment.h"
 #import "IPUDPSegment.h"

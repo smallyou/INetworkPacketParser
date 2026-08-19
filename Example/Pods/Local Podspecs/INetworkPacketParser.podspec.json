@@ -1,9 +1,9 @@
 {
   "name": "INetworkPacketParser",
   "version": "0.1.0",
-  "summary": "A short description of INetworkPacketParser.",
-  "description": "TODO: Add long description of the pod here.",
-  "homepage": "https://github.com/chenh003/INetworkPacketParser",
+  "summary": "ip packet, tcp, udp and dns parser",
+  "description": "1. support ip pacekt parser\n2. support tcp / udp parser\n3. support dns parser",
+  "homepage": "https://github.com/smallyou/INetworkPacketParser",
   "license": {
     "type": "MIT",
     "file": "LICENSE"
@@ -16,7 +16,7 @@
     "tag": "0.1.0"
   },
   "platforms": {
-    "ios": "8.0"
+    "ios": "12.0"
   },
   "libraries": "resolv",
   "source_files": "INetworkPacketParser/Classes/**/*"
