@@ -50,6 +50,7 @@
     NSString *hex = @"4500004c0000400040060b9a0a0a0a0a11fa0905de9301bb588fe00800000000e002ffff14b4000002040550010303061e0c110316f1f1e8a9ba27c60101080a33ae6d8e0000000004020000";
     NSData *ipRawData = [self dataFromHexString:hex];
     IPTCPSegment *segment = [self tcpSegmentWithRawData:ipRawData];
+    NSLog(@"%@", segment);
     
     NSLog(@"");
     
@@ -61,6 +62,7 @@
     
     NSData *dnsRawData = [self dataFromHexString:hex];;
     IPDNSMessage *message = [[IPDNSMessage alloc] initWithRawData:dnsRawData];
+    NSLog(@"%@", message);
 //    NSData *data = message.toRawData;
 //    NSLog(@"");
     

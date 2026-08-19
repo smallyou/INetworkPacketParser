@@ -85,7 +85,8 @@ typedef NS_ENUM(NSInteger, IPDNSType) {
     IPDNSTypeHINFO      = 13,               // cpu & os
     IPDNSTypeMINFO      = 14,               // mailbox
     IPDNSTypeMX         = 15,               // mail exchange
-    IPDNSTypeTXT        = 16                // arbitaray text
+    IPDNSTypeTXT        = 16,               // arbitaray text
+    IPDNSTypeAAAA       = 28                // IPv6 host address
 };
 
 /// DNS common class type
@@ -223,6 +224,9 @@ typedef NS_ENUM(NSInteger, IPDNSClass) {
  Data of answer, it's a various length
  */
 @property (nonatomic, copy) NSString *data;
+
+/** Raw RDATA for record types that are not represented as strings. */
+@property (nonatomic, strong, nullable) NSData *rawData;
 
 @end
 

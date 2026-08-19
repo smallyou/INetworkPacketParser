@@ -22,9 +22,16 @@ NS_ASSUME_NONNULL_BEGIN
 @interface IPUDPSegment : NSObject
 
 @property (nonatomic, strong, readonly) IPUDPHeader *header;
+/** Arbitrary application-layer data carried by the segment. */
 @property (nonatomic, strong, readonly) NSData *payload;
 
 - (instancetype)initWithRawData:(NSData *)rawData;
+- (instancetype)initWithHeader:(IPUDPHeader *)header payload:(NSData *)payload;
+
+- (void)updateHeader:(IPUDPHeader *)header;
+- (void)updatePayload:(NSData *)payload;
+
+/** Serializes the header and payload to network byte order. */
 - (NSData *)toRawData;
 
 @end

@@ -5,35 +5,35 @@
 //  Created by smallyou on 2019/3/12.
 //
 
-#ifndef __IPDNSMessage_Header_
-#define __IPDNSMessage_Header_
-#include <dns.h>
-#include <dns_util.h>
-#include <nameser.h>
-#include "IPDNSUtil.h"
-
-#define DNSHeaderQR(val) (val & 0x8000) >> 15
-#define DNSHeaderOP(val) (val & 0x7800) >> 11
-#define DNSHeaderAA(val) (val & 0x0400) >> 10
-#define DNSHeaderTC(val) (val & 0x0200) >> 9
-#define DNSHeaderRD(val) (val & 0x0100) >> 8
-#define DNSHeaderRA(val) (val & 0x0080) >> 7
-#define DNSHeaderZ(val)  (val & 0x0040) >> 6
-#define DNSHeaderAD(val) (val & 0x0020) >> 5
-#define DNSHeaderCD(val) (val & 0x0010) >> 4
-#define DNSHeaderRC(val) (val & 0x000F)
-
-#endif
-
 #import "IPDNSMessage.h"
 #import "IPDNSProtocol.h"
 #import "IPConstant.h"
 
-typedef NS_ENUM(NSInteger, IPDNSSection) {
-    IPDNSSectionHeader,
-    IPDNSSectionQuery,
-    IPDNSSectionAnswer
-};
+#include <arpa/inet.h>
+
+static const NSUInteger kIPDNSHeaderLength = 12;
+
+static uint16_t IPDNSReadUInt16(const uint8_t *bytes) {
+    uint16_t value = 0;
+    memcpy(&value, bytes, sizeof(value));
+    return ntohs(value);
+}
+
+static uint32_t IPDNSReadUInt32(const uint8_t *bytes) {
+    uint32_t value = 0;
+    memcpy(&value, bytes, sizeof(value));
+    return ntohl(value);
+}
+
+static void IPDNSAppendUInt16(NSMutableData *data, uint16_t value) {
+    uint16_t networkValue = htons(value);
+    [data appendBytes:&networkValue length:sizeof(networkValue)];
+}
+
+static void IPDNSAppendUInt32(NSMutableData *data, uint32_t value) {
+    uint32_t networkValue = htonl(value);
+    [data appendBytes:&networkValue length:sizeof(networkValue)];
+}
 
 @interface IPDNSMessage ()
 
@@ -42,8 +42,6 @@ typedef NS_ENUM(NSInteger, IPDNSSection) {
 @property (nonatomic, strong) IPDNSQuery *dnsQuery;
 @property (nonatomic, strong, nullable) NSArray<IPDNSAnswer *> *dnsAnswers;
 
-@property (nonatomic, strong) NSDictionary *offsetOfDomainLabels;
-
 @end
 
 @implementation IPDNSMessage
@@ -51,17 +49,38 @@ typedef NS_ENUM(NSInteger, IPDNSSection) {
 - (instancetype)initWithRawData:(NSData *)rawData {
     if (self = [super init]) {
         self.rawData = rawData;
-        
         NSError *error = nil;
-        BOOL flag = [self parse:&error];
-        if (!flag) {
+        if (![self parse:&error]) {
             NSLog(@"DNS message parse error: %@", error);
         }
     }
     return self;
 }
 
-#pragma mark - API
+- (instancetype)initWithHeader:(IPDNSHeader *)header query:(IPDNSQuery *)query {
+    if (self = [super init]) {
+        self.dnsHeader = header;
+        self.dnsHeader.qrType = DNSMessageTypeQuery;
+        self.dnsQuery = query;
+        self.dnsAnswers = @[];
+    }
+    return self;
+}
+
+- (instancetype)initWithHeader:(IPDNSHeader *)header
+                          query:(IPDNSQuery *)query
+                        answers:(NSArray<IPDNSAnswer *> *)answers {
+    if (self = [super init]) {
+        self.dnsHeader = header;
+        self.dnsHeader.qrType = DNSMessageTypeReply;
+        self.dnsQuery = query;
+        self.dnsAnswers = [answers copy] ?: @[];
+    }
+    return self;
+}
+
+#pragma mark - Public updates
+
 - (void)updateHeader:(IPDNSHeader *)header {
     self.dnsHeader = header;
 }
@@ -71,680 +90,438 @@ typedef NS_ENUM(NSInteger, IPDNSSection) {
 }
 
 - (void)addAnswer:(IPDNSAnswer *)answer {
-    NSMutableArray *arrayM = [NSMutableArray arrayWithArray:self.dnsAnswers];
-    [arrayM addObject:answer];
-    self.dnsAnswers = [NSArray arrayWithArray:arrayM];
-}
-
-- (NSData *)toRawData {
-    NSMutableData *dataM = [NSMutableData data];
-    
-    // append header raw data
-    [self _appendRawData:&dataM withHeader:self.dnsHeader];
-    
-    // append query raw data
-    [self _appendRawData:&dataM withQuery:self.dnsQuery];
-    
-    // append answers raw data
-    [self _appendRawData:&dataM withAnswers:self.dnsAnswers];
-    
-    NSData *data = [NSData dataWithData:dataM];
-    return data;
-}
-
-#pragma mark - Raw Data
-- (void)_appendRawData:(NSMutableData **)rawData withHeader:(IPDNSHeader *)dnsHeader {
-    
-    if (dnsHeader == nil) {
-        return ;
-    }
-    
-    uint16_t xid = (uint16_t)htons(dnsHeader.xid);
-    
-    // flag
-    uint16_t flag = 0x0000;
-    flag = flag | (dnsHeader.qrType << 15);
-    flag = flag | (dnsHeader.opType << 11);
-    flag = flag | (dnsHeader.authoritativeAnswer << 10);
-    flag = flag | (dnsHeader.truncation << 9);
-    flag = flag | (dnsHeader.recursionDesired << 8);
-    flag = flag | (dnsHeader.recursionAvailable << 7);
-    flag = flag | (dnsHeader.reservedZone << 6);
-    flag = flag | (dnsHeader.responseCodeType);
-    flag = htons(flag);
-    
-    // others
-    uint16_t qdcount = (uint16_t)htons(dnsHeader.questionCount);
-    uint16_t ancount = (uint16_t)htons(dnsHeader.answerRecordCount);
-    uint16_t nscount = (uint16_t)htons(dnsHeader.authorityRecordCount);
-    uint16_t arcount = (uint16_t)htons(dnsHeader.additionalRecordCount);
-    
-    // construct
-    dns_header_t *header = (dns_header_t *)malloc(sizeof(dns_header_t) + 1);
-    memset(header, 0, sizeof(dns_header_t) + 1);
-    header->xid = xid;
-    header->flags = flag;
-    header->qdcount = qdcount;
-    header->ancount = ancount;
-    header->nscount = nscount;
-    header->arcount = arcount;
-    
-    NSData *data = [NSData dataWithBytes:header length:sizeof(dns_header_t)];
-    
-    if (data) {
-        [*rawData appendData:data];
-    }
-}
-
-- (void)_appendRawData:(NSMutableData **)rawData withQuery:(IPDNSQuery *)dnsQuery {
-    
-    if (dnsQuery == nil) {
-        return ;
-    }
-    
-    // check domain name format
-    NSString *pattern = @"[a-zA-Z0-9][-a-zA-Z0-9]{0,62}(.[a-zA-Z0-9][-a-zA-Z0-9]{0,62})+.?";
-    NSPredicate *predicate = [NSPredicate predicateWithFormat:@"SELF MATCHES %@", pattern];
-    if (![predicate evaluateWithObject:dnsQuery.domainName]) {
-        return ;
-    }
-    
-    // domain: www.baidu.com => \x03www\x05baidu\x03com
-    uint8_t *domain_label = NULL;
-    uint8_t length = compress_domain([dnsQuery.domainName UTF8String], dnsQuery.domainName.length, &domain_label);
-    
-    // type
-    uint16_t dnstype = htons(dnsQuery.dnsType);
-    
-    // class
-    uint16_t dnsclass = htons(dnsQuery.dnsClass);
-    
-    // translate to raw data
-    uint8_t *tmp = (uint8_t *)malloc(length + 4 + 1);
-    uint8_t *ptr = tmp;
-    memset(tmp, 0, length + 5);
-    memcpy(ptr, domain_label, length);
-    ptr+=length;
-    memcpy(ptr, &dnstype, 2);
-    ptr+=2;
-    memcpy(ptr, &dnsclass, 2);
-    
-    NSData *data = [NSData dataWithBytes:tmp length:length + 4];
-    if (data) {
-        [*rawData appendData:data];
-    }
-    
-    //config the offset of domainName
-    [self configDomainLabelOffsetWithRawData:*rawData domainName:dnsQuery.domainName];
-}
-
-- (void)_appendRawData:(NSMutableData **)rawData withAnswers:(NSArray<IPDNSAnswer *> *)answers {
-    if (answers == nil || answers.count == 0) {
-        return ;
-    }
-    
-    for (IPDNSAnswer *answer in answers) {
-        // domain
-        NSString *domainName = answer.domainName;
-        uint8_t *name_compress = NULL;
-        uint8_t size = [self compressByOffsetInRawData:*rawData domainName:domainName resultLabel:&name_compress];
-        if (name_compress && size) {
-            [*rawData appendData:[NSData dataWithBytes:name_compress length:size]];
-        }
-        [self configDomainLabelOffsetWithRawData:*rawData domainName:domainName];
-        
-        // dnsType
-        uint16_t dnstype = htons(answer.dnsType);
-        [*rawData appendBytes:&dnstype length:sizeof(dnstype)];
-        
-        // dnsClass
-        uint16_t dnsclass = htons(answer.dnsClass);
-        [*rawData appendBytes:&dnsclass length:sizeof(dnsclass)];
-        
-        // ttl
-        uint32_t ttl = htonl(answer.ttl);
-        [*rawData appendBytes:&ttl length:sizeof(ttl)];
-        
-        // data length
-        uint16_t datalength = htons(answer.dataLength);
-        [*rawData appendBytes:&datalength length:sizeof(datalength)];
-        
-        // data
-        if (answer.dnsType == IPDNSTypeA) {
-            struct in_addr addr;
-            inet_aton([answer.data UTF8String], &addr);
-            [*rawData appendBytes:&addr length:sizeof(struct in_addr)];
-        }else if (answer.dnsType == IPDNSTypeCNAME) {
-            NSString *domainName = answer.data;
-            uint8_t *name_compress = NULL;
-            uint8_t size = [self compressByOffsetInRawData:*rawData domainName:domainName resultLabel:&name_compress];
-            if (name_compress && size) {
-                [*rawData appendData:[NSData dataWithBytes:name_compress length:size]];
-            }
-            [self configDomainLabelOffsetWithRawData:*rawData domainName:domainName];
-        }
-    }
-}
-
-- (void)configDomainLabelOffsetWithRawData:(NSData *)rawData domainName:(NSString *)domainName {
-    
-    if (domainName.length <= 2) {
+    if (answer == nil) {
         return;
     }
-    
-    NSString *lastChar = [domainName substringFromIndex:domainName.length - 1];
-    if ([lastChar isEqualToString:@"."]) {
-        domainName = [domainName substringToIndex:domainName.length - 1];
-    }
-    
-    // config full domain name
-    uint8_t *domain_label = NULL;
-    uint8_t length = [self compressByOffsetInRawData:rawData domainName:domainName resultLabel:&domain_label];
-    
-    NSMutableDictionary *offsetDictM = [NSMutableDictionary dictionaryWithDictionary:self.offsetOfDomainLabels];
-    NSData *alldomain = [NSData dataWithBytes:domain_label length:length - 1];
-    NSRange range = [rawData rangeOfData:alldomain options:NSDataSearchBackwards range:NSMakeRange(0, [rawData length])];
-    if (range.length) {
-        offsetDictM[domainName] = @(range.location + 1 - 2);
-    }
-    
-    // config separtor domain label
-    NSArray *domainLabels = [self separteLabels:domainName];
-    for (NSString *domainLabel in domainLabels) {
-        if ([offsetDictM.allKeys containsObject:domainLabel]) {
-            continue;
-        }
-        NSData *data = [self partOffsetLabel:domainLabel];
-        NSRange range = [rawData rangeOfData:data options:NSDataSearchBackwards range:NSMakeRange(0, rawData.length)];
-        if (range.length) {
-            offsetDictM[domainLabel] = @(range.location + 1 - 2);
-        }
-    }
-    self.offsetOfDomainLabels = [NSDictionary dictionaryWithDictionary:offsetDictM];
+    NSMutableArray<IPDNSAnswer *> *answers = [NSMutableArray arrayWithArray:self.dnsAnswers ?: @[]];
+    [answers addObject:answer];
+    self.dnsAnswers = [answers copy];
+    self.dnsHeader.answerRecordCount = self.dnsAnswers.count;
 }
 
-- (NSData *)partOffsetLabel:(NSString *)labels {
-    NSMutableData *dataM = [NSMutableData data];
-    
-    NSArray *components = [labels componentsSeparatedByString:@"."];
-    NSString *label = components.firstObject;
-    const uint8_t *name = (uint8_t *)[label UTF8String];
-    uint8_t *ptr = (uint8_t *)malloc(label.length + 1);
-    memset(ptr, 0, label.length + 1);
-    memcpy(ptr, name, label.length);
-    [dataM appendBytes:ptr length:label.length];
-    
-    if (components.count >= 2) {
-        for (NSInteger i = 1; i < components.count; i++) {
-            NSString *subLabel = components[i];
-            uint8_t len = (uint8_t)subLabel.length;
-            uint8_t *p = (uint8_t *)malloc(subLabel.length + 1 + 1);
-            uint8_t *tmp = p;
-            memset(p, 0, subLabel.length + 2);
-            memcpy(p, &len, 1);
-            tmp++;
-            memcpy(tmp, [subLabel UTF8String], subLabel.length);
-            [dataM appendBytes:p length:subLabel.length + 1];
+#pragma mark - Serialization
+
+- (NSData *)toRawData {
+    if (self.dnsHeader == nil) {
+        return [NSData data];
+    }
+
+    self.dnsHeader.questionCount = self.dnsQuery == nil ? 0 : 1;
+    self.dnsHeader.answerRecordCount = self.dnsAnswers.count;
+
+    NSMutableData *data = [NSMutableData data];
+    [self appendHeaderToData:data];
+
+    NSMutableDictionary<NSString *, NSNumber *> *nameOffsets = [NSMutableDictionary dictionary];
+    if (self.dnsQuery != nil && ![self appendQuery:self.dnsQuery toData:data nameOffsets:nameOffsets]) {
+        return [NSData data];
+    }
+
+    for (IPDNSAnswer *answer in self.dnsAnswers ?: @[]) {
+        if (![self appendAnswer:answer toData:data nameOffsets:nameOffsets]) {
+            return [NSData data];
         }
     }
-    
-    return [NSData dataWithData:dataM];
+
+    self.rawData = [data copy];
+    return self.rawData;
 }
 
-- (uint8_t )compressByOffsetInRawData:(NSData *)rawData domainName:(NSString *)domainName resultLabel:(uint8_t **)resultLabel {
-    
-    // check format
-    NSString *pattern = @"[a-zA-Z0-9][-a-zA-Z0-9]{0,62}(.[a-zA-Z0-9][-a-zA-Z0-9]{0,62})+.?";
-    NSPredicate *predicate = [NSPredicate predicateWithFormat:@"SELF MATCHES %@", pattern];
-    if (![predicate evaluateWithObject:domainName]) {
-        *resultLabel = NULL;
-        return 0;
-    }
+- (void)appendHeaderToData:(NSMutableData *)data {
+    IPDNSAppendUInt16(data, (uint16_t)self.dnsHeader.xid);
 
-    // compress nomal
-    if (rawData == nil) {
-        uint8_t *compresslabels = NULL;
-        uint8_t size = compress_domain([domainName UTF8String], domainName.length, &compresslabels);
-        *resultLabel = compresslabels;
-        return size;
-    }
-    
-    // compress offset: all
-    NSArray *allStoreLabels = self.offsetOfDomainLabels.allKeys;
-    if ([allStoreLabels containsObject:domainName]) {
-        NSInteger value = [self.offsetOfDomainLabels[domainName] integerValue];
-        uint16_t offset = value;
-        uint16_t flag = 0xc000;
-        flag =  flag | offset;
-        flag = htons(flag);
-        uint8_t *compresslabel = (uint8_t *)malloc(sizeof(flag) + 1);
-        memset(compresslabel, 0, sizeof(flag) + 1);
-        memcpy(compresslabel, &flag, sizeof(flag));
-        *resultLabel = compresslabel;
-        return 2;
-    }
-    
-    // compress offset: part
-    NSMutableData *dataM = [NSMutableData data];
-    NSArray *domainLabels = [domainName componentsSeparatedByString:@"."];
-    for (NSString *domainLabel in domainLabels) {
-        if (domainLabel.length == 0) {
-            continue;
-        }
-        const char *domain_label = [domainLabel UTF8String];
-        uint8_t *compresslabel = NULL;
-        uint8_t compresslabel_length = 0;
-        if ([allStoreLabels containsObject:domainLabel]) {
-            NSInteger value = [self.offsetOfDomainLabels[domainLabel] integerValue];
-            uint16_t offset = value;
-            uint16_t flag = 0xc000;
-            flag =  flag | offset;
-            flag = htons(flag);
-            compresslabel = (uint8_t *)malloc(sizeof(flag) + 1);
-            memset(compresslabel, 0, sizeof(flag) + 1);
-            memcpy(compresslabel, &flag, sizeof(flag));
-            compresslabel_length = 2;
-        }else {
-            compresslabel_length = compress_label(domain_label, domainLabel.length, &compresslabel);
-        }
-        [dataM appendBytes:compresslabel length:compresslabel_length];
-    }
-    // append .
-    uint8_t flag = 0x00;
-    [dataM appendBytes:&flag length:1];
-    
-    *resultLabel = (uint8_t *)dataM.bytes;
-    return dataM.length;
+    uint16_t flags = 0;
+    flags |= ((uint16_t)self.dnsHeader.qrType & 0x01) << 15;
+    flags |= ((uint16_t)self.dnsHeader.opType & 0x0F) << 11;
+    flags |= (self.dnsHeader.authoritativeAnswer ? 1 : 0) << 10;
+    flags |= (self.dnsHeader.truncation ? 1 : 0) << 9;
+    flags |= (self.dnsHeader.recursionDesired ? 1 : 0) << 8;
+    flags |= (self.dnsHeader.recursionAvailable ? 1 : 0) << 7;
+    flags |= (self.dnsHeader.reservedZone ? 1 : 0) << 6;
+    flags |= ((uint16_t)self.dnsHeader.responseCodeType & 0x0F);
+    IPDNSAppendUInt16(data, flags);
+
+    IPDNSAppendUInt16(data, (uint16_t)self.dnsHeader.questionCount);
+    IPDNSAppendUInt16(data, (uint16_t)self.dnsHeader.answerRecordCount);
+    IPDNSAppendUInt16(data, (uint16_t)self.dnsHeader.authorityRecordCount);
+    IPDNSAppendUInt16(data, (uint16_t)self.dnsHeader.additionalRecordCount);
 }
 
-
-#pragma mark - Parse
-- (BOOL)parse:(NSError **)error {
-    
-    NSData *data = self.rawData;
-    const Byte *bytes = (Byte *)data.bytes;
-    if (data == nil || bytes == '\0') {
-        NSError *err = [NSError errorWithDomain:IPErrorDomainName code:IPErrorCodeFormatError userInfo:@{NSLocalizedDescriptionKey:@"DNS message is not exist"}];
-        *error = err;
+- (BOOL)appendQuery:(IPDNSQuery *)query
+              toData:(NSMutableData *)data
+         nameOffsets:(NSMutableDictionary<NSString *, NSNumber *> *)nameOffsets {
+    if (![self appendDomainName:query.domainName toData:data nameOffsets:nameOffsets]) {
         return NO;
     }
-    dns_header_t header;
-    memcpy(&header, bytes, sizeof(dns_header_t));
-    [self parseHeader:header];
-    
-    // parse dns query section
-    bytes+=sizeof(dns_header_t);
-    dns_question_t *question = dns_parse_question((const char *)bytes, (uint32_t)data.length);
-    [self parseQuerySecion:question];
-    
-    // parse dns answer section
-    if (self.dnsHeader.qrType == DNSMessageTypeReply) {
-        bytes+=sizeof(question->dnstype) + sizeof(question->dnsclass) + strlen(question->name) + 2;
-        [self parseAnswerSection:bytes];
-    }
-
+    IPDNSAppendUInt16(data, (uint16_t)query.dnsType);
+    IPDNSAppendUInt16(data, (uint16_t)query.dnsClass);
     return YES;
 }
 
-- (void)parseHeader:(dns_header_t )header {
-    
-    IPDNSHeader *dnsHeader = [[IPDNSHeader alloc] init];
-    // decode id
-    dnsHeader.xid = NTOHS(header.xid);
-    
-    // decode flags
-    uint16_t flags = ntohs(header.flags);
-    dnsHeader.qrType                = (DNSMessageType) DNSHeaderQR(flags);
-    dnsHeader.opType                = (DNSOperationCodeType) DNSHeaderOP(flags);
-    dnsHeader.authoritativeAnswer   = DNSHeaderAA(flags);
-    dnsHeader.truncation            = (DNSHeaderTC(flags) == 1?YES:NO);
-    dnsHeader.recursionDesired      = (DNSHeaderRD(flags) == 1?YES:NO);
-    dnsHeader.recursionAvailable    = (DNSHeaderRA(flags) == 1?YES:NO);
-    dnsHeader.reservedZone          = DNSHeaderZ(flags);
-    dnsHeader.responseCodeType      = (DNSResponseCodeType) DNSHeaderRC(flags);
-    
-    // decode other field
-    dnsHeader.questionCount         = NTOHS(header.qdcount);
-    dnsHeader.answerRecordCount     = NTOHS(header.ancount);
-    dnsHeader.authorityRecordCount  = NTOHS(header.nscount);
-    dnsHeader.additionalRecordCount = NTOHS(header.arcount);
-    
-    self.dnsHeader = dnsHeader;
-}
-
-- (void)parseQuerySecion:(dns_question_t *)question {
-    IPDNSQuery *dnsQuery = [[IPDNSQuery alloc] init];
-    
-    NSString *domainName = [NSString stringWithUTF8String:question->name];
-    domainName = [domainName stringByAppendingString:@"."];
-    dnsQuery.domainName = domainName;
-    
-    dnsQuery.dnsType    = (IPDNSType)question->dnstype;
-    dnsQuery.dnsClass   = (IPDNSClass)question->dnsclass;
-    
-    self.dnsQuery = dnsQuery;
-}
-
-- (void)parseAnswerSection:(const Byte *)message {
-    
-    if (self.dnsHeader.answerRecordCount <= 0) {
-        return;
+- (BOOL)appendAnswer:(IPDNSAnswer *)answer
+               toData:(NSMutableData *)data
+          nameOffsets:(NSMutableDictionary<NSString *, NSNumber *> *)nameOffsets {
+    if (![self appendDomainName:answer.domainName toData:data nameOffsets:nameOffsets]) {
+        return NO;
     }
-    
-    char *offset = (char *)message;
-    NSMutableArray *arrayM = [NSMutableArray array];
-    for (NSInteger index = 0; index < self.dnsHeader.answerRecordCount; index++) {
+
+    IPDNSAppendUInt16(data, (uint16_t)answer.dnsType);
+    IPDNSAppendUInt16(data, (uint16_t)answer.dnsClass);
+    IPDNSAppendUInt32(data, (uint32_t)answer.ttl);
+
+    NSUInteger lengthPosition = data.length;
+    IPDNSAppendUInt16(data, 0);
+    NSUInteger rdataStart = data.length;
+
+    if (![self appendRecordData:answer toData:data nameOffsets:nameOffsets]) {
+        return NO;
+    }
+
+    NSUInteger recordLength = data.length - rdataStart;
+    if (recordLength > UINT16_MAX) {
+        return NO;
+    }
+    answer.dataLength = recordLength;
+    uint16_t networkLength = htons((uint16_t)recordLength);
+    [data replaceBytesInRange:NSMakeRange(lengthPosition, sizeof(networkLength)) withBytes:&networkLength];
+    return YES;
+}
+
+- (BOOL)appendRecordData:(IPDNSAnswer *)answer
+                   toData:(NSMutableData *)data
+              nameOffsets:(NSMutableDictionary<NSString *, NSNumber *> *)nameOffsets {
+    switch (answer.dnsType) {
+        case IPDNSTypeA: {
+            struct in_addr address;
+            if (inet_pton(AF_INET, answer.data.UTF8String, &address) != 1) {
+                return NO;
+            }
+            [data appendBytes:&address length:sizeof(address)];
+            return YES;
+        }
+        case IPDNSTypeAAAA: {
+            struct in6_addr address;
+            if (inet_pton(AF_INET6, answer.data.UTF8String, &address) != 1) {
+                return NO;
+            }
+            [data appendBytes:&address length:sizeof(address)];
+            return YES;
+        }
+        case IPDNSTypeCNAME:
+        case IPDNSTypeNS:
+        case IPDNSTypePTR:
+            return [self appendDomainName:answer.data toData:data nameOffsets:nameOffsets];
+        case IPDNSTypeTXT: {
+            NSData *textData = [answer.data dataUsingEncoding:NSUTF8StringEncoding];
+            if (textData.length > UINT8_MAX) {
+                return NO;
+            }
+            uint8_t textLength = (uint8_t)textData.length;
+            [data appendBytes:&textLength length:1];
+            [data appendData:textData];
+            return YES;
+        }
+        case IPDNSTypeMX: {
+            NSRange separator = [answer.data rangeOfCharacterFromSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (separator.location == NSNotFound) {
+                return NO;
+            }
+            uint16_t preference = (uint16_t)[[answer.data substringToIndex:separator.location] integerValue];
+            NSString *exchange = [[answer.data substringFromIndex:NSMaxRange(separator)]
+                                  stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            IPDNSAppendUInt16(data, preference);
+            return [self appendDomainName:exchange toData:data nameOffsets:nameOffsets];
+        }
+        default: {
+            NSData *recordData = answer.rawData ?: [answer.data dataUsingEncoding:NSUTF8StringEncoding];
+            [data appendData:recordData ?: [NSData data]];
+            return YES;
+        }
+    }
+}
+
+- (BOOL)appendDomainName:(NSString *)domainName
+                   toData:(NSMutableData *)data
+              nameOffsets:(NSMutableDictionary<NSString *, NSNumber *> *)nameOffsets {
+    NSString *normalizedName = [self normalizedDomainName:domainName];
+    if (normalizedName == nil) {
+        return NO;
+    }
+    if (normalizedName.length == 0) {
+        uint8_t root = 0;
+        [data appendBytes:&root length:1];
+        return YES;
+    }
+
+    NSArray<NSString *> *labels = [normalizedName componentsSeparatedByString:@"."];
+    for (NSUInteger index = 0; index < labels.count; index++) {
+        NSString *suffix = [[labels subarrayWithRange:NSMakeRange(index, labels.count - index)] componentsJoinedByString:@"."];
+        NSNumber *knownOffset = nameOffsets[suffix];
+        if (knownOffset != nil && knownOffset.unsignedIntegerValue <= 0x3FFF) {
+            IPDNSAppendUInt16(data, (uint16_t)(0xC000 | knownOffset.unsignedIntegerValue));
+            return YES;
+        }
+
+        if (data.length <= 0x3FFF) {
+            nameOffsets[suffix] = @(data.length);
+        }
+        NSData *labelData = [labels[index] dataUsingEncoding:NSUTF8StringEncoding];
+        if (labelData.length == 0 || labelData.length > 63) {
+            return NO;
+        }
+        uint8_t labelLength = (uint8_t)labelData.length;
+        [data appendBytes:&labelLength length:1];
+        [data appendData:labelData];
+    }
+
+    uint8_t terminator = 0;
+    [data appendBytes:&terminator length:1];
+    return YES;
+}
+
+- (nullable NSString *)normalizedDomainName:(NSString *)domainName {
+    if (domainName == nil) {
+        return nil;
+    }
+    NSString *name = [domainName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    while (name.length > 0 && [name hasSuffix:@"."]) {
+        name = [name substringToIndex:name.length - 1];
+    }
+    if (name.length == 0) {
+        return @"";
+    }
+
+    NSUInteger encodedLength = 1;
+    for (NSString *label in [name componentsSeparatedByString:@"."]) {
+        NSUInteger labelLength = [label lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        if (labelLength == 0 || labelLength > 63) {
+            return nil;
+        }
+        encodedLength += 1 + labelLength;
+    }
+    return encodedLength <= 255 ? name : nil;
+}
+
+#pragma mark - Parsing
+
+- (BOOL)parse:(NSError **)error {
+    if (self.rawData.length < kIPDNSHeaderLength) {
+        if (error != NULL) {
+            *error = [NSError errorWithDomain:IPErrorDomainName
+                                         code:IPErrorCodeFormatError
+                                     userInfo:@{NSLocalizedDescriptionKey: @"DNS message is shorter than its header"}];
+        }
+        return NO;
+    }
+
+    const uint8_t *bytes = self.rawData.bytes;
+    IPDNSHeader *header = [[IPDNSHeader alloc] init];
+    header.xid = IPDNSReadUInt16(bytes);
+    uint16_t flags = IPDNSReadUInt16(bytes + 2);
+    header.qrType = (DNSMessageType)((flags >> 15) & 0x01);
+    header.opType = (DNSOperationCodeType)((flags >> 11) & 0x0F);
+    header.authoritativeAnswer = ((flags >> 10) & 0x01) != 0;
+    header.truncation = ((flags >> 9) & 0x01) != 0;
+    header.recursionDesired = ((flags >> 8) & 0x01) != 0;
+    header.recursionAvailable = ((flags >> 7) & 0x01) != 0;
+    header.reservedZone = ((flags >> 6) & 0x01) != 0;
+    header.responseCodeType = (DNSResponseCodeType)(flags & 0x0F);
+    header.questionCount = IPDNSReadUInt16(bytes + 4);
+    header.answerRecordCount = IPDNSReadUInt16(bytes + 6);
+    header.authorityRecordCount = IPDNSReadUInt16(bytes + 8);
+    header.additionalRecordCount = IPDNSReadUInt16(bytes + 10);
+    self.dnsHeader = header;
+
+    NSUInteger offset = kIPDNSHeaderLength;
+    for (NSInteger index = 0; index < header.questionCount; index++) {
+        NSUInteger consumed = 0;
+        NSString *name = [self decodedDomainNameAtOffset:offset consumedLength:&consumed];
+        if (name == nil || offset + consumed + 4 > self.rawData.length) {
+            return [self setFormatError:error description:@"DNS question is truncated"];
+        }
+        offset += consumed;
+        uint16_t type = IPDNSReadUInt16(bytes + offset);
+        uint16_t dnsClass = IPDNSReadUInt16(bytes + offset + 2);
+        offset += 4;
+
+        if (index == 0) {
+            IPDNSQuery *query = [[IPDNSQuery alloc] init];
+            query.domainName = name.length == 0 ? @"." : [name stringByAppendingString:@"."];
+            query.dnsType = (IPDNSType)type;
+            query.dnsClass = (IPDNSClass)dnsClass;
+            self.dnsQuery = query;
+        }
+    }
+
+    NSMutableArray<IPDNSAnswer *> *answers = [NSMutableArray array];
+    for (NSInteger index = 0; index < header.answerRecordCount; index++) {
+        NSUInteger consumed = 0;
+        NSString *name = [self decodedDomainNameAtOffset:offset consumedLength:&consumed];
+        if (name == nil || offset + consumed + 10 > self.rawData.length) {
+            return [self setFormatError:error description:@"DNS answer is truncated"];
+        }
+        offset += consumed;
+
         IPDNSAnswer *answer = [[IPDNSAnswer alloc] init];
-        
-        // name_position
-        uint8_t *name_position = (uint8_t *)offset;
-        answer.domainName    = [self uncompressWithCompressData:name_position nameLength:2 rawData:self.rawData];
-        offset+=2;
-        
-        // type
-        uint16_t *type = (uint16_t *)offset;
-        answer.dnsType = htons(*type);
-        offset+=2;
-        
-        // class
-        uint16_t *dnsclass = (uint16_t *)offset;
-        answer.dnsClass = htons(*dnsclass);
-        offset+=2;
-        
-        // ttl
-        uint32_t *ttl = (uint32_t *)offset;
-        answer.ttl = htonl(*ttl);
-        offset+=4;
-        
-        // dataLength
-        uint16_t *data_length = (uint16_t *)offset;
-        answer.dataLength = htons(*data_length);
-        offset+=2;
-        
-        // data
-        NSString *data = nil;
-        switch (answer.dnsType) {
-            case IPDNSTypeA: {
-                struct in_addr *addr = (struct in_addr *)offset;
-                char *name = inet_ntoa(*addr);
-                data = [NSString stringWithUTF8String:name];
-                offset+=4;
-            }
-                break;
-            case IPDNSTypeCNAME: {
-                uint8_t *name_position = (uint8_t *)offset;
-//                data = [self parseDomainName:name_position length:answer.dataLength];
-                data = [self uncompressWithCompressData:name_position nameLength:answer.dataLength rawData:self.rawData];
-                offset+=htons(*data_length);
-            }
-                break;
-                
-            default:
-                break;
+        answer.domainName = name;
+        answer.dnsType = (IPDNSType)IPDNSReadUInt16(bytes + offset);
+        answer.dnsClass = (IPDNSClass)IPDNSReadUInt16(bytes + offset + 2);
+        answer.ttl = IPDNSReadUInt32(bytes + offset + 4);
+        answer.dataLength = IPDNSReadUInt16(bytes + offset + 8);
+        offset += 10;
+
+        if (offset + answer.dataLength > self.rawData.length) {
+            return [self setFormatError:error description:@"DNS answer data is truncated"];
         }
-        answer.data = data;
-        
-        [arrayM addObject:answer];
+        answer.rawData = [self.rawData subdataWithRange:NSMakeRange(offset, answer.dataLength)];
+        [self decodeRecordDataForAnswer:answer atOffset:offset];
+        offset += answer.dataLength;
+        [answers addObject:answer];
     }
-    self.dnsAnswers = [NSArray arrayWithArray:arrayM];
-    [arrayM removeAllObjects];
+    self.dnsAnswers = [answers copy];
+    return YES;
 }
 
-
-#pragma mark - Domain Name Compression
-
-/**
- 解压缩域名
- eg: 0xc00c   =>  www.baidu.com
- eg: 0x03www0x05baidu0xcom  => www.baidu.com
- eg: 0x03www0x01a0x06shifen0xc040 => www.a.shifen.com
-
- @param name_position 压缩密文的二进制起始位置
- @param nameLength 压缩密文对应的正常域名的长度
- @param rawData 原始数据
- @return 解压缩后的正常显示域名
- */
-- (NSString *)uncompressWithCompressData:(uint8_t *)name_position nameLength:(NSInteger)nameLength rawData:(NSData *)rawData {
-    
-    u_char *begin = (u_char *) rawData.bytes;
-    u_char *end = begin + rawData.length;
-    u_char *src = name_position;
-    char *dst = (char *)malloc(1024);
-    memset(dst, 0, 1024);
-    
-    int num = ns_name_uncompress(begin, end, src, dst, 1024);
-    NSString *t = @"";
-    if (num != -1) {
-        t = [NSString stringWithUTF8String:dst];
-    }
-    free(dst);
-    dst = NULL;
-    return t;
-}
-
-
-/**
- 压缩域名
- eg: www.baidu.com => 0x03www0x05baidu0xc034
- */
-- (NSData *)compressName:(NSString *)domainName {
-    
-    // 测试
-    NSDictionary *offsetOfDomainLabels = @{
-                                  @"www.baidu.com.": @(25),
-                                  @"www.baidu":@(25),
-                                  @"baidu.com.": @(28),
-                                  @"www":@(25),
-                                  @"baidu":@(28),
-                                  @"com.":@(33)
-                                  };
-    self.offsetOfDomainLabels = offsetOfDomainLabels;
-    
-    NSMutableData *dataM = [NSMutableData data];
-    
-    // 将已有偏移量的标签排序
-    NSArray *matchLabels = [self.offsetOfDomainLabels.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *obj1, NSString *obj2) {
-        return (obj1.length < obj2.length);
-    }];
-    
-    
-    // 逐个排序，并记录匹配后的位置信息
-    NSMutableArray *locationInfo = [NSMutableArray array];
-    NSString *copyDomain = [domainName copy];
-    BOOL allMatch = NO;
-    for (NSString *matchLabel in matchLabels) {
-        NSRange range = [copyDomain rangeOfString:matchLabel];
-        NSInteger location = range.location;
-        NSInteger length   = range.length;
-        if (location != NSNotFound) {
-            if ([matchLabel isEqualToString:domainName]) {
-                allMatch = YES;
-                break;
+- (void)decodeRecordDataForAnswer:(IPDNSAnswer *)answer atOffset:(NSUInteger)offset {
+    const uint8_t *bytes = self.rawData.bytes;
+    switch (answer.dnsType) {
+        case IPDNSTypeA: {
+            if (answer.dataLength != sizeof(struct in_addr)) {
+                return;
             }
-            [locationInfo addObject: @{
-                                       @"matchLabel":matchLabel,
-                                       @"location":NSStringFromRange(range)
-                                       }];
-            NSMutableString *placeholder = [NSMutableString string];
-            for (NSInteger i = 0; i < length; i++) {
-                [placeholder appendString:@"&"];
+            char address[INET_ADDRSTRLEN] = {0};
+            if (inet_ntop(AF_INET, bytes + offset, address, sizeof(address)) != NULL) {
+                answer.data = [NSString stringWithUTF8String:address];
             }
-            copyDomain = [copyDomain stringByReplacingCharactersInRange:range withString:placeholder];
-        }
-    }
-
-    // 全部匹配上了
-    if (allMatch) {
-        // 取出偏移量
-        NSUInteger value = [[self.offsetOfDomainLabels valueForKey:domainName] integerValue];
-        uint16_t offset = value;
-        uint16_t flag = 0xc000;
-        flag =  flag | offset;
-        flag = htons(flag);
-        [dataM appendBytes:&flag length:2];
-        return [NSData dataWithData:dataM];
-    }
-    
-    // 部分匹配上了
-    if (locationInfo.count != 0) {
-        NSArray *components = [copyDomain componentsSeparatedByString:@"."];
-        for (NSString *compont in components) {
-            NSRange range = [copyDomain rangeOfString:compont];
-            BOOL match = NO;
-            NSDictionary *matchInfo = nil;
-            for (NSDictionary *info in locationInfo) {
-                NSRange matchRange = NSRangeFromString([info valueForKey:@"location"]);
-                if (NSEqualRanges(range, matchRange)) {
-                    match = YES;
-                    matchInfo = info;
-                    break;
-                }
-            }
-            if (match) {
-                NSString *matchLabel = [matchInfo valueForKey:@"matchLabel"];
-                NSInteger value = [[self.offsetOfDomainLabels valueForKey:matchLabel] integerValue];
-                uint16_t offset = (uint16_t)value;
-                uint16_t flag = 0xc000;
-                flag =  flag | offset;
-                flag = htons(flag);
-                [dataM appendBytes:&flag length:2];
-                
-            }else {
-                uint8_t size = (uint8_t)compont.length;
-                [dataM appendBytes:&size length:1];
-                NSString *copyCompont = [compont copy];
-                const uint8_t *bytes = (uint8_t *)[copyCompont UTF8String];
-                uint8_t *ptr = (uint8_t *)malloc(copyCompont.length + 1);
-                memset(ptr, 0, copyCompont.length + 1);
-                memcpy(ptr, bytes, copyCompont.length);
-                [dataM appendBytes:ptr length:copyCompont.length];
-            }
-        }
-        return dataM;
-    }
-    
-    // 都未匹配上
-    NSArray *components = [domainName componentsSeparatedByString:@"."];
-    for (NSString *component in components) {
-        if (component.length == 0) {
-            uint8_t flag = 0x00;
-            [dataM appendBytes:&flag length:1];
             break;
         }
-        uint8_t size = (uint8_t)component.length;
-        [dataM appendBytes:&size length:1];
-        NSString *copyCompont = [component copy];
-        const uint8_t *bytes = (uint8_t *)[copyCompont UTF8String];
-        uint8_t *ptr = (uint8_t *)malloc(copyCompont.length + 1);
-        memset(ptr, 0, copyCompont.length + 1);
-        memcpy(ptr, bytes, copyCompont.length);
-        [dataM appendBytes:ptr length:copyCompont.length];
-    }
-    
-    return dataM;
-}
-
-/** 缓存rawData中指定域名标签的偏移量 */
-- (void)cacheDomainOffset:(NSString *)domainName rawData:(NSData *)rawData {
-    // 0x03www0x05baidu0xc034
-    // www.baidu.com
-}
-
-#pragma mark - 域名处理
-/** www.baidu.com => {www, baidu, com, www.baidu, baidu.com, www.baidu.com} */
-- (NSArray *)separteLabels:(NSString *)domainName {
-    
-    if (domainName.length <= 2) {
-        return @[];
-    }
-    
-    NSString *lastChar = [domainName substringFromIndex:domainName.length - 1];
-    if ([lastChar isEqualToString:@"."]) {
-        domainName = [domainName substringToIndex:domainName.length - 1];
-    }
-    
-    NSMutableArray *locations = [NSMutableArray array];
-    [locations addObject:@(0)];
-    NSString *tmp = [domainName copy];
-    NSRange range = [tmp rangeOfString:@"."];
-    while (range.location != NSNotFound) {
-        [locations addObject: @(range.location)];
-        tmp = [tmp stringByReplacingCharactersInRange:range withString:@" "];
-        range = [tmp rangeOfString:@"."];
-    }
-    [locations addObject:@(domainName.length)];
-    
-    NSMutableArray *labels = [NSMutableArray array];
-    for (NSInteger i = 0; i < locations.count - 1; i++) {
-        for (NSInteger j = i + 1; j < locations.count; j++) {
-            NSInteger length = [locations[j] integerValue] - [locations[i] integerValue];
-            NSString *tmp = [domainName substringWithRange:NSMakeRange([locations[i] integerValue], length)];
-            if ([[tmp substringToIndex:1] containsString:@"."]) {
-                tmp = [tmp substringFromIndex:1];
+        case IPDNSTypeAAAA: {
+            if (answer.dataLength != sizeof(struct in6_addr)) {
+                return;
             }
-            if ([labels containsObject:tmp]) {
-                [labels removeObject:tmp];
+            char address[INET6_ADDRSTRLEN] = {0};
+            if (inet_ntop(AF_INET6, bytes + offset, address, sizeof(address)) != NULL) {
+                answer.data = [NSString stringWithUTF8String:address];
             }
-            [labels addObject:tmp];
+            break;
         }
+        case IPDNSTypeCNAME:
+        case IPDNSTypeNS:
+        case IPDNSTypePTR:
+            answer.data = [self decodedDomainNameAtOffset:offset consumedLength:NULL];
+            break;
+        case IPDNSTypeTXT: {
+            if (answer.dataLength == 0) {
+                answer.data = @"";
+                break;
+            }
+            uint8_t textLength = bytes[offset];
+            if ((NSUInteger)textLength + 1 <= answer.dataLength) {
+                answer.data = [[NSString alloc] initWithBytes:bytes + offset + 1
+                                                      length:textLength
+                                                    encoding:NSUTF8StringEncoding];
+            }
+            break;
+        }
+        case IPDNSTypeMX: {
+            if (answer.dataLength < 3) {
+                return;
+            }
+            uint16_t preference = IPDNSReadUInt16(bytes + offset);
+            NSString *exchange = [self decodedDomainNameAtOffset:offset + 2 consumedLength:NULL];
+            if (exchange != nil) {
+                answer.data = [NSString stringWithFormat:@"%u %@", preference, exchange];
+            }
+            break;
+        }
+        default:
+            answer.data = [[NSString alloc] initWithData:answer.rawData encoding:NSUTF8StringEncoding];
+            break;
     }
-    return [NSMutableArray arrayWithArray:labels];
 }
 
-
-#pragma mark - 位置计算
-/** header的起始位置 + c0的起始位置 */
-- (uint8_t *)_headerPositionInRawData:(NSData *)rawData {
-    uint8_t *bytes = (uint8_t *)rawData.bytes;
-    uint8_t *c0_postion = bytes;  // 起始位置c0 + header的位置
-    return c0_postion;
-}
-- (uint8_t *)_c0_positionInRawData:(NSData *)rawData {
-    return [self _headerPositionInRawData:rawData];
-}
-
-/** query的起始位置 */
-- (uint8_t *)_queryPositionInRawData:(NSData *)rawData {
-    uint8_t *bytes = (uint8_t *)rawData.bytes;
-    dns_header_t header;
-    memcpy(&header, bytes, sizeof(dns_header_t));
-    uint8_t *query_postion = bytes + sizeof(dns_header_t);  // query的起始位置
-    return query_postion;
-}
-
-
-/** answer的起始位置 */
-- (uint8_t *)_answerPositionInRawData:(NSData *)rawData {
-    uint8_t *bytes = (uint8_t *)rawData.bytes;
-    dns_header_t header;
-    memcpy(&header, bytes, sizeof(dns_header_t));
-    uint8_t *query_postion = bytes + sizeof(dns_header_t);  // query的起始位置
-    dns_question_t *question = dns_parse_question((const char *)bytes, (uint32_t)rawData.length);
-    uint8_t *answer_postion = query_postion + sizeof(question->dnstype) + sizeof(question->dnsclass) + strlen(question->name) + 2; // answer的起始位置
-    return answer_postion;
-}
-
-/** 根据c0偏移量计算当前所在区域 */
-- (IPDNSSection)sectionAreaWithOffset:(NSInteger)c0_offset inRawData:(NSData *)rawData {
-    // position
-    uint8_t *header_position = [self _headerPositionInRawData:rawData];
-    uint8_t *query_position  = [self _queryPositionInRawData:rawData];
-    uint8_t *answer_position = [self _answerPositionInRawData:rawData];
-    
-    // offset
-    NSInteger c0 = 0;
-    NSInteger queryOffset = query_position - header_position;
-    NSInteger answerOffset = answer_position - header_position;
-    
-    if (c0_offset + c0 >= answerOffset) {
-        return IPDNSSectionAnswer;
+- (nullable NSString *)decodedDomainNameAtOffset:(NSUInteger)offset
+                                   consumedLength:(nullable NSUInteger *)consumedLength {
+    if (offset >= self.rawData.length) {
+        return nil;
     }
-    
-    if (c0_offset + c0 >= queryOffset) {
-        return IPDNSSectionAnswer;
+
+    const uint8_t *bytes = self.rawData.bytes;
+    NSUInteger cursor = offset;
+    NSUInteger consumed = 0;
+    NSUInteger jumps = 0;
+    BOOL jumped = NO;
+    NSMutableArray<NSString *> *labels = [NSMutableArray array];
+
+    while (cursor < self.rawData.length && jumps <= self.rawData.length) {
+        uint8_t length = bytes[cursor];
+        if ((length & 0xC0) == 0xC0) {
+            if (cursor + 1 >= self.rawData.length) {
+                return nil;
+            }
+            NSUInteger pointer = ((NSUInteger)(length & 0x3F) << 8) | bytes[cursor + 1];
+            if (pointer >= self.rawData.length) {
+                return nil;
+            }
+            if (!jumped) {
+                consumed += 2;
+            }
+            cursor = pointer;
+            jumped = YES;
+            jumps++;
+            continue;
+        }
+        if ((length & 0xC0) != 0) {
+            return nil;
+        }
+
+        cursor++;
+        if (!jumped) {
+            consumed++;
+        }
+        if (length == 0) {
+            if (consumedLength != NULL) {
+                *consumedLength = consumed;
+            }
+            return [labels componentsJoinedByString:@"."];
+        }
+        if (length > 63 || cursor + length > self.rawData.length) {
+            return nil;
+        }
+
+        NSString *label = [[NSString alloc] initWithBytes:bytes + cursor
+                                                   length:length
+                                                 encoding:NSUTF8StringEncoding];
+        if (label == nil) {
+            return nil;
+        }
+        [labels addObject:label];
+        cursor += length;
+        if (!jumped) {
+            consumed += length;
+        }
+        jumps++;
     }
-    
-    return IPDNSSectionHeader;
+    return nil;
+}
+
+- (BOOL)setFormatError:(NSError **)error description:(NSString *)description {
+    if (error != NULL) {
+        *error = [NSError errorWithDomain:IPErrorDomainName
+                                     code:IPErrorCodeFormatError
+                                 userInfo:@{NSLocalizedDescriptionKey: description}];
+    }
+    return NO;
+}
+
+#pragma mark - Compatibility helper
+
+- (NSData *)compressName:(NSString *)domainName {
+    NSMutableData *data = [NSMutableData data];
+    if (![self appendDomainName:domainName toData:data nameOffsets:[NSMutableDictionary dictionary]]) {
+        return [NSData data];
+    }
+    return [data copy];
 }
 
 @end

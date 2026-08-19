@@ -54,9 +54,22 @@ NS_ASSUME_NONNULL_BEGIN
 @interface IPTCPSegment : NSObject
 
 @property (nonatomic, strong, readonly) IPTCPHeader *header;
+/** TCP options. Empty for a standard 20-byte header. */
+@property (nonatomic, strong, readonly) NSData *options;
+/** Arbitrary application-layer data carried by the segment. */
 @property (nonatomic, strong, readonly) NSData *payload;
 
 - (instancetype)initWithRawData:(NSData *)rawData;
+- (instancetype)initWithHeader:(IPTCPHeader *)header payload:(NSData *)payload;
+- (instancetype)initWithHeader:(IPTCPHeader *)header
+                        options:(NSData *)options
+                        payload:(NSData *)payload;
+
+- (void)updateHeader:(IPTCPHeader *)header;
+- (void)updateOptions:(NSData *)options;
+- (void)updatePayload:(NSData *)payload;
+
+/** Serializes the header, options and payload to network byte order. */
 - (NSData *)toRawData;
 
 @end

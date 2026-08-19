@@ -7,6 +7,7 @@
 //
 
 #import "IPAppDelegate.h"
+#import "IPSceneDelegate.h"
 
 @implementation IPAppDelegate
 
@@ -14,6 +15,23 @@
 {
     // Override point for customization after application launch.
     return YES;
+}
+
+- (UISceneConfiguration *)application:(UIApplication *)application
+configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
+                               options:(UISceneConnectionOptions *)options API_AVAILABLE(ios(13.0))
+{
+    UISceneConfiguration *configuration = [UISceneConfiguration configurationWithName:@"Default Configuration"
+                                                                            sessionRole:connectingSceneSession.role];
+    configuration.delegateClass = IPSceneDelegate.class;
+    configuration.storyboard = [UIStoryboard storyboardWithName:@"Main" bundle:nil];
+    return configuration;
+}
+
+- (void)application:(UIApplication *)application
+didDiscardSceneSessions:(NSSet<UISceneSession *> *)sceneSessions API_AVAILABLE(ios(13.0))
+{
+    // Release scene-specific resources here when the app adds any.
 }
 
 - (void)applicationWillResignActive:(UIApplication *)application
